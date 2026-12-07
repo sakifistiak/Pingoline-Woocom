@@ -6,7 +6,7 @@ Tested up to: 7.1
 Requires PHP: 7.4
 WC requires at least: 7.0
 WC tested up to: 9.4
-Stable tag: 1.3.2
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -73,6 +73,12 @@ Yes. You can assign any official 096 series IP phone number allocated to your Pi
 2. Real-time call confirmation note added to WooCommerce order details.
 
 == Changelog ==
+
+= 1.4.0 =
+* Added Call Status column with 1-click Send/Retry Call button in WooCommerce Orders list (HPOS & Classic).
+* Added PingoLine Order Call metabox on the order edit screen with Call ID, status, and attempts count.
+* Added Bulk Action "Send PingoLine Call" for multiple WooCommerce orders.
+* Added optional Smart Call Rules in Settings: skip repeat customers, minimum order amount filter, BD phone number normalization, and unreached/no-response order status mapping.
 
 = 1.3.2 =
 * Added comprehensive PingoLine admin dashboard with call overview and quick stats.

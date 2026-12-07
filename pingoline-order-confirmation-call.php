@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       PingoLine Order Confirmation Call
  * Description:       Automatic phone call confirmations for WooCommerce orders in Bangladesh: press 1 to confirm, 2 to cancel. Powered by PingoLine Cloud PBX.
- * Version:           1.3.2
+ * Version:           1.4.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * WC requires at least: 7.0
@@ -51,6 +51,21 @@ final class PingoLine_Order_Confirm
         add_action('woocommerce_order_action_pingoline_send_call', [$self, 'manual_send']);
         add_action('woocommerce_order_action_xpbx_send_call', [$self, 'manual_send']);
 
+        // WooCommerce Orders list column, metabox, bulk action & 1-click call (HPOS + Classic).
+        add_filter('manage_woocommerce_page_wc-orders_columns', [$self, 'add_order_column']);
+        add_action('manage_woocommerce_page_wc-orders_custom_column', [$self, 'render_order_column'], 10, 2);
+        add_filter('manage_edit-shop_order_columns', [$self, 'add_order_column']);
+        add_action('manage_shop_order_posts_custom_column', [$self, 'render_order_column_classic'], 10, 2);
+
+        add_action('add_meta_boxes', [$self, 'add_order_metabox']);
+        add_action('admin_post_pingoline_send_order_call', [$self, 'handle_single_call']);
+
+        add_filter('bulk_actions-woocommerce_page_wc-orders', [$self, 'add_bulk_action']);
+        add_filter('handle_bulk_actions-woocommerce_page_wc-orders', [$self, 'handle_bulk_action'], 10, 3);
+        add_filter('bulk_actions-edit-shop_order', [$self, 'add_bulk_action']);
+        add_filter('handle_bulk_actions-edit-shop_order', [$self, 'handle_bulk_action'], 10, 3);
+        add_action('admin_notices', [$self, 'bulk_action_notice']);
+
         add_action('rest_api_init', [$self, 'routes']);
 
         // HPOS compatible.
@@ -95,8 +110,12 @@ final class PingoLine_Order_Confirm
             'webhook_secret' => '',
             'enabled' => 'yes',
             'only_cod' => 'yes',
+            'skip_repeat_customers' => 'no',
+            'normalize_bd_phone' => 'yes',
+            'min_amount' => '',
             'confirmed_status' => 'processing',
             'cancelled_status' => 'cancelled',
+            'unreached_status' => '',
             'caller_number' => '',
         ]);
 
@@ -153,7 +172,18 @@ final class PingoLine_Order_Confirm
 
     public function menu_icon_style()
     {
-        echo '<style>#toplevel_page_pingoline-order-confirm .wp-menu-image img{width:22px;height:22px;padding:6px 0;border-radius:50%;opacity:1;}</style>';
+        echo '<style>
+            #toplevel_page_pingoline-order-confirm .wp-menu-image img{width:22px;height:22px;padding:6px 0;border-radius:50%;opacity:1;}
+            .pl-wc-badge{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;font-size:11.5px;font-weight:600;background:#f4f6f7;color:#3b4c59;line-height:1.4;}
+            .pl-wc-badge-confirmed{background:#ecfdf5;color:#067647;}
+            .pl-wc-badge-cancelled{background:#fef2f2;color:#b42318;}
+            .pl-wc-badge-queued{background:#eff6ff;color:#1d4ed8;}
+            .pl-wc-badge-agent{background:#fff7ed;color:#c2410c;}
+            .pl-wc-badge-unreached,.pl-wc-badge-no_response{background:#fffbeb;color:#b45309;}
+            .pl-wc-badge-failed{background:#f4f6f7;color:#5b6b78;}
+            .pl-wc-call-btn{display:inline-block;margin-top:4px;font-size:11px;font-weight:600;color:#ea580c;text-decoration:none;}
+            .pl-wc-call-btn:hover{color:#c2410c;text-decoration:underline;}
+        </style>';
     }
 
     public function settings_link($links)
@@ -167,12 +197,16 @@ final class PingoLine_Order_Confirm
     {
         $sanitize = function ($input) {
             $clean = self::options();
-            foreach (['api_url', 'api_token', 'webhook_secret', 'confirmed_status', 'cancelled_status', 'caller_number'] as $key) {
+            foreach (['api_url', 'api_token', 'webhook_secret', 'confirmed_status', 'cancelled_status', 'unreached_status', 'caller_number'] as $key) {
                 $clean[$key] = isset($input[$key]) ? sanitize_text_field(wp_unslash($input[$key])) : '';
             }
             $clean['api_url'] = untrailingslashit(esc_url_raw($clean['api_url']));
             $clean['enabled'] = empty($input['enabled']) ? 'no' : 'yes';
             $clean['only_cod'] = empty($input['only_cod']) ? 'no' : 'yes';
+            $clean['skip_repeat_customers'] = empty($input['skip_repeat_customers']) ? 'no' : 'yes';
+            $clean['normalize_bd_phone'] = empty($input['normalize_bd_phone']) ? 'no' : 'yes';
+            $min = isset($input['min_amount']) ? trim(sanitize_text_field(wp_unslash($input['min_amount']))) : '';
+            $clean['min_amount'] = ($min !== '' && is_numeric($min) && (float) $min > 0) ? (string) (float) $min : '';
 
             return $clean;
         };
@@ -703,6 +737,27 @@ final class PingoLine_Order_Confirm
                             </span>
                         </label>
 
+                        <label class="pl-switch-row">
+                            <input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[skip_repeat_customers]" value="1" <?php checked($o['skip_repeat_customers'], 'yes'); ?>>
+                            <span>
+                                <span class="pl-switch-title"><?php esc_html_e('Skip Repeat / Trusted Customers (Optional)', 'pingoline-order-confirmation-call'); ?></span>
+                                <span class="pl-switch-desc"><?php esc_html_e('If enabled, customers with at least one previous Completed order will not be called again. Leave unchecked to call every order.', 'pingoline-order-confirmation-call'); ?></span>
+                            </span>
+                        </label>
+
+                        <label class="pl-switch-row">
+                            <input type="checkbox" name="<?php echo esc_attr(self::OPTION); ?>[normalize_bd_phone]" value="1" <?php checked($o['normalize_bd_phone'], 'yes'); ?>>
+                            <span>
+                                <span class="pl-switch-title"><?php esc_html_e('Normalize Bangladesh Phone Numbers', 'pingoline-order-confirmation-call'); ?></span>
+                                <span class="pl-switch-desc"><?php esc_html_e('Automatically clean spaces/dashes and format +8801... / 8801... to 01XXXXXXXXX.', 'pingoline-order-confirmation-call'); ?></span>
+                            </span>
+                        </label>
+
+                        <div class="pl-field">
+                            <label for="pingoline_min_amount"><?php esc_html_e('Minimum Order Amount (Optional)', 'pingoline-order-confirmation-call'); ?></label>
+                            <input id="pingoline_min_amount" type="text" name="<?php echo esc_attr(self::OPTION); ?>[min_amount]" value="<?php echo esc_attr($o['min_amount']); ?>" placeholder="<?php esc_attr_e('Leave empty to call all orders (e.g. 500)', 'pingoline-order-confirmation-call'); ?>">
+                        </div>
+
                         <div class="pl-field">
                             <label for="pingoline_caller"><?php esc_html_e('Caller Number (096...)', 'pingoline-order-confirmation-call'); ?></label>
                             <input id="pingoline_caller" type="text" name="<?php echo esc_attr(self::OPTION); ?>[caller_number]" value="<?php echo esc_attr($o['caller_number']); ?>" placeholder="<?php esc_attr_e('Leave empty for your default IP number', 'pingoline-order-confirmation-call'); ?>">
@@ -716,6 +771,11 @@ final class PingoLine_Order_Confirm
                         <div class="pl-field">
                             <label for="pingoline_no"><?php esc_html_e('When Cancelled (Customer presses 2)', 'pingoline-order-confirmation-call'); ?></label>
                             <select id="pingoline_no" name="<?php echo esc_attr(self::OPTION); ?>[cancelled_status]"><?php $this->status_options($statuses, $o['cancelled_status']); ?></select>
+                        </div>
+
+                        <div class="pl-field">
+                            <label for="pingoline_unreached"><?php esc_html_e('When Unreached / No Response (Optional)', 'pingoline-order-confirmation-call'); ?></label>
+                            <select id="pingoline_unreached" name="<?php echo esc_attr(self::OPTION); ?>[unreached_status]"><?php $this->status_options($statuses, $o['unreached_status']); ?></select>
                         </div>
                     </div>
                 </div>
@@ -789,11 +849,77 @@ final class PingoLine_Order_Confirm
             return;
         }
 
+        if ($o['min_amount'] !== '' && (float) $order->get_total() < (float) $o['min_amount']) {
+            $order->add_order_note(sprintf('PingoLine: skipped auto-call (order total %.2f is below minimum %.2f).', (float) $order->get_total(), (float) $o['min_amount']));
+
+            return;
+        }
+
+        if ($o['skip_repeat_customers'] === 'yes' && $this->is_repeat_customer($order)) {
+            $order->add_order_note('PingoLine: skipped auto-call (trusted repeat customer with previous completed order).');
+
+            return;
+        }
+
         if (function_exists('as_enqueue_async_action')) {
             as_enqueue_async_action(self::ACTION, [$order_id], 'pingoline');
         } else {
             $this->send($order_id);
         }
+    }
+
+    private function is_repeat_customer($order)
+    {
+        $args = [
+            'limit' => 1,
+            'status' => ['completed'],
+            'exclude' => [$order->get_id()],
+            'return' => 'ids',
+        ];
+
+        $customer_id = $order->get_customer_id();
+        if ($customer_id > 0) {
+            $args['customer_id'] = $customer_id;
+            if (! empty(wc_get_orders($args))) {
+                return true;
+            }
+            unset($args['customer_id']);
+        }
+
+        $phone = $order->get_billing_phone();
+        if ($phone) {
+            $args['billing_phone'] = $phone;
+            if (! empty(wc_get_orders($args))) {
+                return true;
+            }
+            unset($args['billing_phone']);
+        }
+
+        $email = $order->get_billing_email();
+        if ($email) {
+            $args['billing_email'] = $email;
+            if (! empty(wc_get_orders($args))) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static function normalize_bd_phone($phone)
+    {
+        $clean = preg_replace('/[^\d+]/', '', (string) $phone);
+        if (strpos($clean, '+8801') === 0 && strlen($clean) === 14) {
+            return '0'.substr($clean, 4);
+        }
+        if (strpos($clean, '8801') === 0 && strlen($clean) === 13) {
+            return '0'.substr($clean, 3);
+        }
+        if (strpos($clean, '1') === 0 && strlen($clean) === 10) {
+            return '0'.$clean;
+        }
+
+        return $clean;
     }
 
     public function order_action($actions)
@@ -811,6 +937,167 @@ final class PingoLine_Order_Confirm
         $this->send($order->get_id(), true);
     }
 
+    // ------------------------------------------------------------ woocommerce orders UI
+
+    public function add_order_column($columns)
+    {
+        $out = [];
+        foreach ($columns as $key => $label) {
+            if ($key === 'order_total') {
+                $out['pingoline_call'] = esc_html__('Call Status', 'pingoline-order-confirmation-call');
+            }
+            $out[$key] = $label;
+        }
+        if (! isset($out['pingoline_call'])) {
+            $out['pingoline_call'] = esc_html__('Call Status', 'pingoline-order-confirmation-call');
+        }
+
+        return $out;
+    }
+
+    public function render_order_column_classic($column, $post_id)
+    {
+        if ($column === 'pingoline_call') {
+            $order = wc_get_order($post_id);
+            if ($order) {
+                $this->output_order_column($order);
+            }
+        }
+    }
+
+    public function render_order_column($column, $order)
+    {
+        if ($column === 'pingoline_call' && $order instanceof WC_Order) {
+            $this->output_order_column($order);
+        }
+    }
+
+    private function output_order_column(WC_Order $order)
+    {
+        $call_id = $order->get_meta(self::META_CALL) ?: $order->get_meta(self::LEGACY_META_CALL);
+        $status = (string) ($order->get_meta(self::META_STATUS) ?: $order->get_meta(self::LEGACY_META_STATUS) ?: ($call_id ? 'queued' : ''));
+
+        if ($status !== '') {
+            $badge_class = 'pl-wc-badge-'.sanitize_html_class($status);
+            $label = ucwords(str_replace('_', ' ', $status));
+            echo '<span class="pl-wc-badge '.esc_attr($badge_class).'">'.esc_html($label).'</span><br>';
+        } else {
+            echo '<span class="pl-wc-badge">'.esc_html__('Not called', 'pingoline-order-confirmation-call').'</span><br>';
+        }
+
+        $call_url = wp_nonce_url(
+            admin_url('admin-post.php?action=pingoline_send_order_call&order_id='.$order->get_id()),
+            'pingoline_call_order_'.$order->get_id()
+        );
+        $btn_text = $call_id ? __('Retry Call', 'pingoline-order-confirmation-call') : __('Send Call', 'pingoline-order-confirmation-call');
+        echo '<a class="pl-wc-call-btn" href="'.esc_url($call_url).'">'.esc_html($btn_text).'</a>';
+    }
+
+    public function add_order_metabox()
+    {
+        $screens = ['shop_order', 'woocommerce_page_wc-orders'];
+        foreach ($screens as $screen) {
+            add_meta_box(
+                'pingoline_order_call_box',
+                esc_html__('PingoLine Order Call', 'pingoline-order-confirmation-call'),
+                [$this, 'render_order_metabox'],
+                $screen,
+                'side',
+                'high'
+            );
+        }
+    }
+
+    public function render_order_metabox($post_or_order)
+    {
+        $order = ($post_or_order instanceof WC_Order) ? $post_or_order : wc_get_order($post_or_order->ID);
+        if (! $order) {
+            return;
+        }
+
+        $call_id = $order->get_meta(self::META_CALL) ?: $order->get_meta(self::LEGACY_META_CALL);
+        $status = (string) ($order->get_meta(self::META_STATUS) ?: $order->get_meta(self::LEGACY_META_STATUS) ?: ($call_id ? 'queued' : ''));
+        $attempts = $order->get_meta('_pingoline_call_attempts');
+
+        echo '<p style="margin:6px 0 10px;"><strong>'.esc_html__('Status:', 'pingoline-order-confirmation-call').'</strong> ';
+        if ($status !== '') {
+            echo '<span class="pl-wc-badge pl-wc-badge-'.esc_attr(sanitize_html_class($status)).'">'.esc_html(ucwords(str_replace('_', ' ', $status))).'</span>';
+        } else {
+            echo '<span class="pl-wc-badge">'.esc_html__('Not called', 'pingoline-order-confirmation-call').'</span>';
+        }
+        echo '</p>';
+
+        if ($call_id) {
+            echo '<p style="margin:4px 0;"><strong>'.esc_html__('Call ID:', 'pingoline-order-confirmation-call').'</strong> <code>'.esc_html($call_id).'</code></p>';
+        }
+        if ($attempts !== '') {
+            echo '<p style="margin:4px 0 10px;"><strong>'.esc_html__('Attempts:', 'pingoline-order-confirmation-call').'</strong> '.esc_html((string) $attempts).'</p>';
+        }
+
+        $call_url = wp_nonce_url(
+            admin_url('admin-post.php?action=pingoline_send_order_call&order_id='.$order->get_id()),
+            'pingoline_call_order_'.$order->get_id()
+        );
+        $btn_label = $call_id ? __('Retry Confirmation Call', 'pingoline-order-confirmation-call') : __('Send Confirmation Call', 'pingoline-order-confirmation-call');
+        echo '<p style="margin:12px 0 0;"><a class="button button-primary" style="width:100%;text-align:center;" href="'.esc_url($call_url).'">'.esc_html($btn_label).'</a></p>';
+    }
+
+    public function handle_single_call()
+    {
+        if (! current_user_can('manage_woocommerce')) {
+            wp_die(esc_html__('You do not have sufficient permissions.', 'pingoline-order-confirmation-call'));
+        }
+
+        $order_id = isset($_GET['order_id']) ? absint($_GET['order_id']) : 0;
+        check_admin_referer('pingoline_call_order_'.$order_id);
+
+        $order = $order_id ? wc_get_order($order_id) : null;
+        if ($order) {
+            $this->manual_send($order);
+        }
+
+        $redirect = wp_get_referer() ?: admin_url('admin.php?page=wc-orders');
+        wp_safe_redirect(add_query_arg('pingoline_called', 1, $redirect));
+        exit;
+    }
+
+    public function add_bulk_action($actions)
+    {
+        $actions['pingoline_bulk_call'] = esc_html__('Send PingoLine Call', 'pingoline-order-confirmation-call');
+
+        return $actions;
+    }
+
+    public function handle_bulk_action($redirect_to, $action, $post_ids)
+    {
+        if ($action !== 'pingoline_bulk_call' || ! current_user_can('manage_woocommerce')) {
+            return $redirect_to;
+        }
+
+        $count = 0;
+        foreach ((array) $post_ids as $order_id) {
+            $order = wc_get_order(absint($order_id));
+            if ($order) {
+                $this->manual_send($order);
+                $count++;
+            }
+        }
+
+        return add_query_arg('pingoline_bulk_called', $count, $redirect_to);
+    }
+
+    public function bulk_action_notice()
+    {
+        if (isset($_GET['pingoline_called'])) {
+            echo '<div class="notice notice-success is-dismissible"><p>'.esc_html__('PingoLine confirmation call triggered for the selected order.', 'pingoline-order-confirmation-call').'</p></div>';
+        }
+        if (isset($_GET['pingoline_bulk_called'])) {
+            $count = absint($_GET['pingoline_bulk_called']);
+            /* translators: %d: number of orders */
+            echo '<div class="notice notice-success is-dismissible"><p>'.esc_html(sprintf(__('PingoLine confirmation calls triggered for %d order(s).', 'pingoline-order-confirmation-call'), $count)).'</p></div>';
+        }
+    }
+
     public function send($order_id, $manual = false)
     {
         $o = self::options();
@@ -821,6 +1108,10 @@ final class PingoLine_Order_Confirm
         }
 
         $phone = $order->get_billing_phone() ?: $order->get_shipping_phone();
+
+        if ($phone && $o['normalize_bd_phone'] === 'yes') {
+            $phone = self::normalize_bd_phone($phone);
+        }
 
         if (! $phone) {
             $order->add_order_note('PingoLine: no phone number on the order, confirmation call not sent.');
@@ -941,6 +1232,9 @@ final class PingoLine_Order_Confirm
         }
 
         $order->update_meta_data(self::META_STATUS, $call['status']);
+        if (isset($call['attempts'])) {
+            $order->update_meta_data('_pingoline_call_attempts', (int) $call['attempts']);
+        }
         $order->save();
 
         $notes = [
@@ -951,12 +1245,14 @@ final class PingoLine_Order_Confirm
             'unreached' => 'Customer could not be reached (%d attempts).',
             'failed' => 'Confirmation call could not be placed (%s).',
         ];
-        $note = sprintf($notes[$call['status']] ?? 'Call finished: %s', $call['status'] === 'failed' ? ($call['last_result'] ?? 'error') : (int) $call['attempts']);
+        $note = sprintf($notes[$call['status']] ?? 'Call finished: %s', $call['status'] === 'failed' ? ($call['last_result'] ?? 'error') : (int) ($call['attempts'] ?? 1));
 
         if ($call['status'] === 'confirmed' && $o['confirmed_status']) {
             $order->update_status($o['confirmed_status'], 'PingoLine: '.$note);
         } elseif ($call['status'] === 'cancelled' && $o['cancelled_status']) {
             $order->update_status($o['cancelled_status'], 'PingoLine: '.$note);
+        } elseif (in_array($call['status'], ['unreached', 'no_response'], true) && ! empty($o['unreached_status'])) {
+            $order->update_status($o['unreached_status'], 'PingoLine: '.$note);
         } else {
             $order->add_order_note('PingoLine: '.$note);
         }
