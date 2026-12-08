@@ -6,7 +6,7 @@ Tested up to: 7.1
 Requires PHP: 7.4
 WC requires at least: 7.0
 WC tested up to: 9.4
-Stable tag: 1.4.0
+Stable tag: 1.5.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -73,6 +73,9 @@ Yes. You can assign any official 096 series IP phone number allocated to your Pi
 2. Real-time call confirmation note added to WooCommerce order details.
 
 == Changelog ==
+
+= 1.5.0 =
+* Sends the ordered products (name and quantity) with each confirmation call, so calls with PingoLine Dynamic Voice can say the customer's name, the products and the total.
 
 = 1.4.0 =
 * Added Call Status column with 1-click Send/Retry Call button in WooCommerce Orders list (HPOS & Classic).

@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       PingoLine Order Confirmation Call
  * Description:       Automatic phone call confirmations for WooCommerce orders in Bangladesh: press 1 to confirm, 2 to cancel. Powered by PingoLine Cloud PBX.
- * Version:           1.4.0
+ * Version:           1.5.0
  * Requires at least: 6.0
  * Requires PHP:      7.4
  * WC requires at least: 7.0
@@ -906,6 +906,28 @@ final class PingoLine_Order_Confirm
         return false;
     }
 
+    /**
+     * The order's products as [{name, quantity}] (at most 20).
+     */
+    private static function order_items($order)
+    {
+        $items = [];
+
+        foreach ($order->get_items() as $item) {
+            $name = trim(wp_strip_all_tags($item->get_name()));
+
+            if ($name !== '') {
+                $items[] = ['name' => mb_substr($name, 0, 200), 'quantity' => max(1, (int) $item->get_quantity())];
+            }
+
+            if (count($items) >= 20) {
+                break;
+            }
+        }
+
+        return $items;
+    }
+
     public static function normalize_bd_phone($phone)
     {
         $clean = preg_replace('/[^\d+]/', '', (string) $phone);
@@ -1125,6 +1147,8 @@ final class PingoLine_Order_Confirm
             'customer_name' => trim($order->get_billing_first_name().' '.$order->get_billing_last_name()),
             'amount' => (float) $order->get_total(),
             'currency' => $order->get_currency(),
+            // Product names, so the call can say what was ordered.
+            'items' => self::order_items($order),
             'callback_url' => rest_url('pingoline/v1/webhook'),
             'metadata' => ['wc_order_id' => $order->get_id()],
         ];
